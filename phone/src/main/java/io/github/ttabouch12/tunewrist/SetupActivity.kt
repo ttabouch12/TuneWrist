@@ -1,11 +1,15 @@
 package io.github.ttabouch12.tunewrist
 
+import android.Manifest.permission.POST_NOTIFICATIONS
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.AlertDialog
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
@@ -21,11 +25,12 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
-/** Two permissions and a self-test. Everything else happens on the watch. */
+/** Sets up this phone and the watch, and tests both. Everything else happens on the watch. */
 class SetupActivity : Activity() {
     private val scope = MainScope()
     private var check: Job? = null
     private lateinit var status: TextView
+    private lateinit var automatic: Button
     private lateinit var access: Button
     private lateinit var battery: Button
 
@@ -34,16 +39,19 @@ class SetupActivity : Activity() {
         super.onCreate(savedInstanceState)
         val pad = (20 * resources.displayMetrics.density).toInt()
         status = TextView(this).apply { textSize = 16f; setPadding(0, 0, 0, pad) }
-        access = button("Allow access to the music player") {
+        automatic = button("Set up this phone") { explain() }
+        access = button("By hand: access to the music player") {
             startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
         }
-        battery = button("Allow it to run in the background") {
+        battery = button("By hand: run in the background") {
             startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName")))
         }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(pad, pad, pad, pad)
             addView(status)
+            addView(automatic)
+            addView(button("Install on the watch") { startActivity(Intent(this@SetupActivity, WatchInstallActivity::class.java)) })
             addView(access)
             addView(battery)
             addView(button("Check again") { refresh() })
@@ -61,6 +69,44 @@ class SetupActivity : Activity() {
         super.onDestroy()
     }
 
+    /** Needs notifications: the pairing code is typed into one. */
+    private fun explain() {
+        if (Build.VERSION.SDK_INT < 30) return tell("Android 11 or newer is needed for this. Use the \"By hand\" buttons.")
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            return requestPermissions(arrayOf(POST_NOTIFICATIONS), 1)
+        }
+        if (Settings.Global.getInt(contentResolver, Settings.Global.DEVELOPMENT_SETTINGS_ENABLED, 0) == 0) {
+            return tell("Developer options are off.\n\nOpen \"About phone\", tap \"Build number\" 7 times, then come back here.", "About phone") {
+                startActivity(Intent(Settings.ACTION_DEVICE_INFO_SETTINGS))
+            }
+        }
+        tell(
+            "Connect to Wi-Fi first.\n\n" +
+                "1.  Turn on \"Wireless debugging\" and open it.\n\n" +
+                "2.  Tap \"Pair device with pairing code\".\n\n" +
+                "3.  Pull down the notification from this app, tap \"Enter code\" and type the 6 digits.\n\n" +
+                "The app then gives itself the two permissions on this page, and turns Wireless debugging off.",
+            "Open settings",
+        ) {
+            PhoneSetupService.start(this)
+            startActivity(
+                Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS)
+                    .putExtra(":settings:fragment_args_key", "toggle_adb_wireless") // scrolls to the row, where supported
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK),
+            )
+        }
+    }
+
+    override fun onRequestPermissionsResult(code: Int, names: Array<String>, results: IntArray) {
+        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) explain()
+        else tell("Notifications are needed to type the pairing code. Allow them in this app's settings, or use the \"By hand\" buttons.")
+    }
+
+    private fun tell(text: String, action: String = "OK", onAction: () -> Unit = {}) {
+        AlertDialog.Builder(this).setMessage(text).setPositiveButton(action) { _, _ -> onAction() }
+            .apply { if (action != "OK") setNegativeButton("Cancel", null) }.show()
+    }
+
     private fun button(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label
         isAllCaps = false
@@ -71,6 +117,7 @@ class SetupActivity : Activity() {
         val hasAccess = getSystemService(NotificationManager::class.java)
             .isNotificationListenerAccessGranted(ComponentName(this, PlaybackWatcher::class.java))
         val unrestricted = getSystemService(PowerManager::class.java).isIgnoringBatteryOptimizations(packageName)
+        automatic.visibility = if (hasAccess && unrestricted) View.GONE else View.VISIBLE
         access.visibility = if (hasAccess) View.GONE else View.VISIBLE
         battery.visibility = if (unrestricted) View.GONE else View.VISIBLE
         val lines = mutableListOf(
