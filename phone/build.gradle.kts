@@ -41,6 +41,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.core:core-ktx:1.17.0")
     implementation("androidx.media:media:1.8.0")
     implementation("androidx.wear:wear-remote-interactions:1.2.0")

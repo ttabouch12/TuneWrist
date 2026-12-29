@@ -23,6 +23,7 @@ object Music {
     private const val STOCK = "com.google.android.apps.youtube.music"
     private const val IDLE_MS = 60_000L
     private const val OPEN_MS = 600_000L
+    private val JUMPS = setOf("next", "prev", "queue", "item")
     private const val MAX_REPLY = 90_000
     private val STARTED = setOf(PlaybackStateCompat.STATE_PLAYING, PlaybackStateCompat.STATE_BUFFERING)
 
@@ -145,6 +146,8 @@ object Music {
 
     suspend fun command(c: Context, name: String, arg: String) {
         if (name == "play") return play(c)
+        if (name in JUMPS) Mirror.jumping()
+        if (name == "pause") Mirror.pausing()
         val t = player(c)?.transportControls ?: return
         when (name) {
             "pause" -> t.pause()

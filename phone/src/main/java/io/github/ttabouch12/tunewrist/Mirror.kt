@@ -20,6 +20,19 @@ import com.google.android.gms.wearable.Wearable
 import java.io.ByteArrayOutputStream
 
 /**
+ * Between two songs YouTube Music reports "paused at 0:00" for about a second. While [holding], that still counts
+ * as playing. A real pause has a position and shows at once.
+ */
+internal fun looksPlaying(state: Int, position: Long, duration: Long, holding: Boolean): Boolean = when (state) {
+    PlaybackStateCompat.STATE_PLAYING, PlaybackStateCompat.STATE_BUFFERING, PlaybackStateCompat.STATE_CONNECTING,
+    PlaybackStateCompat.STATE_FAST_FORWARDING, PlaybackStateCompat.STATE_REWINDING,
+    PlaybackStateCompat.STATE_SKIPPING_TO_NEXT, PlaybackStateCompat.STATE_SKIPPING_TO_PREVIOUS,
+    PlaybackStateCompat.STATE_SKIPPING_TO_QUEUE_ITEM -> true
+    PlaybackStateCompat.STATE_PAUSED -> holding && (position <= 0 || duration > 0 && position > duration - 1500)
+    else -> holding
+}
+
+/**
  * Copies the player's state to the watch. Main thread only.
  *
  * Three separate items, so a slow one never holds up the song title:
@@ -44,6 +57,23 @@ object Mirror {
     private var savedCover: ByteArray? = null
     private val icons = DataMap()
 
+    private const val HOLD_MS = 2500L
+    private var jumpedAt = -HOLD_MS
+    private var pausedAt = -HOLD_MS
+
+    /** The watch asked for another song: the pause that follows is not a real one. */
+    fun jumping() { jumpedAt = SystemClock.elapsedRealtime() }
+
+    /** The watch asked to pause: believe the next pause at once. */
+    fun pausing() {
+        jumpedAt = -HOLD_MS
+        pausedAt = SystemClock.elapsedRealtime()
+    }
+
+    private fun playing(state: PlaybackStateCompat, holding: Boolean) = looksPlaying(
+        state.state, state.position, session?.metadata?.getLong(MediaMetadataCompat.METADATA_KEY_DURATION) ?: 0, holding,
+    )
+
     private val publish = Runnable { publishNow() }
     private fun soon() {
         main.removeCallbacks(publish)
@@ -51,7 +81,13 @@ object Mirror {
     }
 
     private val callback = object : MediaControllerCompat.Callback() {
-        override fun onPlaybackStateChanged(state: PlaybackStateCompat?) = soon()
+        override fun onPlaybackStateChanged(state: PlaybackStateCompat?) {
+            val now = SystemClock.elapsedRealtime()
+            if (state != null && saved?.getBoolean("playing") == true && now - pausedAt > HOLD_MS &&
+                !playing(state, false) && playing(state, true)
+            ) jumpedAt = now
+            soon()
+        }
         override fun onMetadataChanged(metadata: MediaMetadataCompat?) {
             cover = coverOf(metadata)
             soon()
@@ -91,7 +127,10 @@ object Mirror {
         val p = session
         val state = p?.playbackState
         val meta = p?.metadata
-        val playing = state?.state == PlaybackStateCompat.STATE_PLAYING || state?.state == PlaybackStateCompat.STATE_BUFFERING
+        val held = jumpedAt + HOLD_MS - SystemClock.elapsedRealtime()
+        val moving = state != null && playing(state, false)
+        val playing = moving || state != null && playing(state, held > 0)
+        if (playing && !moving) main.postDelayed(publish, held + 10) // look again when the hold is over
         val data = Wearable.getDataClient(app)
 
         val map = DataMap().apply {
@@ -122,7 +161,7 @@ object Mirror {
         watch?.let { node ->
             val live = DataMap().apply {
                 putAll(map)
-                val moved = if (playing) (SystemClock.elapsedRealtime() - state!!.lastPositionUpdateTime) * state.playbackSpeed else 0f
+                val moved = if (moving) (SystemClock.elapsedRealtime() - state!!.lastPositionUpdateTime) * state.playbackSpeed else 0f
                 putLong("pos", (state?.position ?: 0) + moved.toLong())
                 putLong("sent", System.currentTimeMillis())
                 putInt("volume", audio.getStreamVolume(AudioManager.STREAM_MUSIC))

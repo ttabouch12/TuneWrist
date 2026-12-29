@@ -1,8 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp" android:height="108dp"
-    android:viewportWidth="108" android:viewportHeight="108">
-    <path android:fillColor="#101014" android:pathData="M54,54m-54,0a54,54 0,1 1,108 0a54,54 0,1 1,-108 0" />
-    <path android:strokeColor="#FF7A59" android:strokeWidth="5" android:pathData="M54,54m-34,0a34,34 0,1 1,68 0a34,34 0,1 1,-68 0" />
-    <path android:fillColor="#FFFFFF" android:pathData="M47,39l24,15l-24,15z" />
-</vector>
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background>
+        <color android:color="#FF10231F" />
+    </background>
+    <foreground>
+        <inset android:drawable="@drawable/frog" android:inset="21%" />
+    </foreground>
+</adaptive-icon>

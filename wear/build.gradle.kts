@@ -13,8 +13,8 @@ android {
         applicationId = "io.github.ttabouch12.tunewrist"
         minSdk = 30
         targetSdk = 34
-        versionCode = 1002
-        versionName = "0.2.0"
+        versionCode = 1003
+        versionName = "0.3.0"
     }
     // Path to a signing.properties outside the repo; without it the release APK stays unsigned.
     val signing = Properties().apply {

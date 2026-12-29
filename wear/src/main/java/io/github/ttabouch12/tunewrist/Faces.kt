@@ -40,7 +40,7 @@ abstract class Face : SuspendingComplicationDataSourceService() {
         PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
 
     protected fun cover(song: Song): Icon =
-        song.cover?.let(Icon::createWithBitmap) ?: Icon.createWithResource(this, R.drawable.ic_launcher)
+        song.cover?.let(Icon::createWithBitmap) ?: Icon.createWithResource(this, R.drawable.frog)
 
     protected fun line(id: Int) = MonochromaticImage.Builder(Icon.createWithResource(this, id)).build()
 }
@@ -94,7 +94,9 @@ class Toggle : BroadcastReceiver() {
         Phone.restore(context)
         val pending = goAsync()
         CoroutineScope(Dispatchers.Default).launch {
-            Phone.send(context, if (Phone.song.value.playing) "pause" else "play").join()
+            val sent = Phone.send(context, if (Phone.song.value.playing) "pause" else "play")
+            refreshFaces(context) // shows the tap before the phone answers
+            sent.join()
             pending.finish()
         }
     }

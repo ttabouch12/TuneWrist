@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.wear.tiles.TileService
 import com.google.android.gms.wearable.DataMap
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
@@ -67,8 +68,11 @@ data class Rows(val rows: List<Row> = emptyList(), val cut: Boolean = false, val
 object Phone {
     val song = MutableStateFlow(Song())
     val offline = MutableStateFlow(false)
-    var visible = false
-        private set
+    /** The app itself is on screen (a tile on screen does not count). */
+    val visible get() = "app" in viewers
+
+    /** Who is on screen: "app", "tile". The phone sends live updates while there is anyone. */
+    private val viewers = java.util.concurrent.CopyOnWriteArraySet<String>()
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val icons = ConcurrentHashMap<Int, ImageBitmap>()
@@ -100,10 +104,15 @@ object Phone {
         }
     }
 
+    private var onTileChange = {}
+
     private val live = MessageClient.OnMessageReceivedListener { event ->
         if (event.path == "/now") {
             node = event.sourceNodeId
+            val before = song.value
             DataMap.fromByteArray(event.data).let { takeState(it, it.getLong("sent")) }
+            val after = song.value
+            if ("tile" in viewers && (before.title != after.title || before.playing != after.playing)) onTileChange()
         }
     }
 
@@ -112,12 +121,17 @@ object Phone {
         newest = sent
         offline.value = false
         val title = m.getString("title", "")
+        if (!m.getBoolean("playing") && jumping()) scope.launch {
+            // Sent before the phone knew about the skip, unless nothing newer arrives.
+            delay(JUMP_MS)
+            if (newest == sent && !jumping()) song.update { it.copy(playing = false) }
+        }
         val isLive = m.containsKey("pos")
         song.update { old ->
             val same = title == old.title
             old.copy(
                 active = m.getBoolean("active"),
-                playing = m.getBoolean("playing"),
+                playing = m.getBoolean("playing") || jumping(),
                 title = title,
                 artist = m.getString("artist", ""),
                 duration = m.getLong("duration"),
@@ -145,12 +159,15 @@ object Phone {
 
     // ---- what the watch asks
 
-    /** The app is on screen: ask for live updates and warm up the lists. */
-    fun open(c: Context) {
-        visible = true
+    /** [viewer] is on screen: ask for live updates. The app also warms up its lists. */
+    @Synchronized
+    fun open(c: Context, viewer: String = "app") {
         val app = c.applicationContext
-        Wearable.getMessageClient(app).addListener(live)
+        if (viewers.isEmpty()) Wearable.getMessageClient(app).addListener(live)
+        viewers += viewer
+        if (viewer == "tile") onTileChange = { TileService.getUpdater(app).requestUpdate(PlayerTile::class.java) }
         send(app, "hello")
+        if (viewer != "app") return
         scope.launch {
             delay(1500)
             // Read the main folders ahead, so they are there when tapped.
@@ -160,8 +177,12 @@ object Phone {
         }
     }
 
-    fun close(c: Context) {
-        visible = false
+    /** Restores the link when Android stopped the app while [viewer] was still on screen. */
+    fun keepOpen(c: Context, viewer: String) { if (viewer !in viewers) open(c, viewer) }
+
+    @Synchronized
+    fun close(c: Context, viewer: String = "app") {
+        if (!viewers.remove(viewer) || viewers.isNotEmpty()) return
         Wearable.getMessageClient(c.applicationContext).removeListener(live)
         send(c, "bye")
     }
@@ -172,8 +193,13 @@ object Phone {
      */
     fun send(c: Context, name: String, arg: String = ""): Job {
         when (name) {
-            "play", "pause" -> song.update {
-                it.copy(playing = name == "play", position = it.positionNow(), at = SystemClock.elapsedRealtime())
+            "play", "pause" -> {
+                jumpedAt = -JUMP_MS
+                song.update { it.copy(playing = name == "play", position = it.positionNow(), at = SystemClock.elapsedRealtime()) }
+            }
+            "next", "prev" -> {
+                jumpedAt = SystemClock.elapsedRealtime()
+                song.update { it.copy(playing = true, position = 0, at = jumpedAt) }
             }
             "seek" -> song.update { it.copy(position = arg.toLong(), at = SystemClock.elapsedRealtime()) }
         }
@@ -183,12 +209,17 @@ object Phone {
 
     /** Plays a list row and shows its title without waiting. */
     fun play(c: Context, command: String, row: Row) {
+        jumpedAt = SystemClock.elapsedRealtime()
         song.update {
             it.copy(active = true, playing = true, title = row.title, artist = row.subtitle,
                 position = 0, duration = 0, at = SystemClock.elapsedRealtime())
         }
         send(c, command, row.id)
     }
+
+    /** Another song was asked for: until it starts, a "paused" from the phone is about the old one. */
+    @Volatile private var jumpedAt = -JUMP_MS
+    private fun jumping() = SystemClock.elapsedRealtime() - jumpedAt < JUMP_MS
 
     private var volumeTouched = 0L
     private var volumeJob: Job? = null
@@ -276,6 +307,7 @@ object Phone {
 
     // ---- files
 
+    private const val JUMP_MS = 3000L
     private const val MINUTES_2 = 120_000L
     private const val HOURS_6 = 21_600_000L
 

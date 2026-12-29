@@ -30,6 +30,13 @@ object Settings {
     fun setWasPlaying(c: Context, v: Boolean) = prefs(c).edit().putBoolean("playing", v).apply()
 }
 
+/** Asks the watch face to fetch the song again. */
+fun refreshFaces(c: Context) {
+    for (source in arrayOf(CoverFace::class.java, SongFace::class.java, PlayFace::class.java)) {
+        ComplicationDataSourceUpdateRequester.create(c, ComponentName(c, source)).requestUpdateAll()
+    }
+}
+
 /** Woken by the system each time the phone sends a new state. */
 class StateService : WearableListenerService() {
     override fun onDataChanged(events: DataEventBuffer) {
@@ -38,9 +45,7 @@ class StateService : WearableListenerService() {
             Phone.received(applicationContext, event.dataItem.uri.path!!.drop(1), map, map.getLong("sent"))
         }
         TileService.getUpdater(this).requestUpdate(PlayerTile::class.java)
-        for (source in arrayOf(CoverFace::class.java, SongFace::class.java, PlayFace::class.java)) {
-            ComplicationDataSourceUpdateRequester.create(this, ComponentName(this, source)).requestUpdateAll()
-        }
+        refreshFaces(this)
         val playing = Phone.song.value.playing
         val started = playing && !Settings.wasPlaying(this)
         Settings.setWasPlaying(this, playing)
