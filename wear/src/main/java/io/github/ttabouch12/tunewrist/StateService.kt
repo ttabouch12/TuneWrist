@@ -3,6 +3,7 @@ package io.github.ttabouch12.tunewrist
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.os.PowerManager
@@ -10,11 +11,11 @@ import androidx.core.app.NotificationCompat
 import androidx.wear.ongoing.OngoingActivity
 import androidx.wear.ongoing.Status
 import androidx.wear.tiles.TileService
+import androidx.wear.watchface.complications.datasource.ComplicationDataSourceUpdateRequester
 import com.google.android.gms.wearable.DataEvent
 import com.google.android.gms.wearable.DataEventBuffer
 import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.WearableListenerService
-import kotlinx.coroutines.runBlocking
 
 /** What the watch does when music starts on the phone. The order is the order in settings. */
 enum class OnStart { NOTHING, ICON, OPEN_IF_AWAKE, OPEN }
@@ -32,11 +33,14 @@ object Settings {
 /** Woken by the system each time the phone sends a new state. */
 class StateService : WearableListenerService() {
     override fun onDataChanged(events: DataEventBuffer) {
-        val event = events.lastOrNull { it.type == DataEvent.TYPE_CHANGED && it.dataItem.uri.path == "/state" } ?: return
-        val map = DataMapItem.fromDataItem(event.dataItem).dataMap
-        runBlocking { Phone.show(applicationContext, map) } // already on a background thread
+        for (event in events) if (event.type == DataEvent.TYPE_CHANGED) {
+            val map = DataMapItem.fromDataItem(event.dataItem).dataMap
+            Phone.received(applicationContext, event.dataItem.uri.path!!.drop(1), map, map.getLong("sent"))
+        }
         TileService.getUpdater(this).requestUpdate(PlayerTile::class.java)
-
+        for (source in arrayOf(CoverFace::class.java, SongFace::class.java, PlayFace::class.java)) {
+            ComplicationDataSourceUpdateRequester.create(this, ComponentName(this, source)).requestUpdateAll()
+        }
         val playing = Phone.song.value.playing
         val started = playing && !Settings.wasPlaying(this)
         Settings.setWasPlaying(this, playing)

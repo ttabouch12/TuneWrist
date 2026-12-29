@@ -29,24 +29,21 @@ import androidx.wear.compose.material.ChipDefaults
 import androidx.wear.compose.material.CircularProgressIndicator
 import androidx.wear.compose.material.CompactChip
 import androidx.wear.compose.material.Icon
-import androidx.wear.compose.material.InlineSlider
-import androidx.wear.compose.material.InlineSliderDefaults
 import androidx.wear.compose.material.ListHeader
 import androidx.wear.compose.material.PositionIndicator
 import androidx.wear.compose.material.Scaffold
 import androidx.wear.compose.material.Text
-import androidx.wear.compose.material.ToggleChip
-import androidx.wear.compose.material.ToggleChipDefaults
-import androidx.wear.compose.material.Icon as WearIcon
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 @Composable
 fun LibraryScreen(folder: String, title: String, go: (String) -> Unit) {
     val ctx = LocalContext.current
     val song by Phone.song.collectAsState()
-    var rows by remember { mutableStateOf(Phone.remembered(folder)) }
+    var rows by remember { mutableStateOf(Phone.remembered(ctx, folder)) }
     var tries by remember { mutableIntStateOf(0) }
     LaunchedEffect(tries) {
-        val fresh = Phone.browse(ctx, folder)
+        val fresh = withContext(Dispatchers.Default) { Phone.browse(ctx, folder) }
         if (fresh.error == null || rows == null) rows = fresh
     }
     ListPage(title) {
@@ -56,7 +53,7 @@ fun LibraryScreen(folder: String, title: String, go: (String) -> Unit) {
         rows(rows, "Nothing here", retry = { rows = null; tries++ }) { row ->
             Entry(row.title, row.subtitle) {
                 if (row.folder) go(folderRoute(row)) else {
-                    Phone.send(ctx, "item", row.id)
+                    Phone.play(ctx, "item", row)
                     go("player")
                 }
             }
@@ -68,82 +65,23 @@ fun LibraryScreen(folder: String, title: String, go: (String) -> Unit) {
 @Composable
 fun QueueScreen(go: (String) -> Unit) {
     val ctx = LocalContext.current
+    val song by Phone.song.collectAsState()
     var rows by remember { mutableStateOf<Rows?>(null) }
     var tries by remember { mutableIntStateOf(0) }
-    LaunchedEffect(tries) { rows = Phone.queue(ctx) }
+    LaunchedEffect(tries) { rows = withContext(Dispatchers.Default) { Phone.queue(ctx) } }
     ListPage("Queue") {
         rows(rows, "YouTube Music is not sharing its queue", { rows = null; tries++ }) { row ->
-            Entry(row.title, row.subtitle, color = if (row.current) Accent else Color.White) {
-                Phone.send(ctx, "queue", row.id)
+            Entry(row.title, row.subtitle, color = if (row.current) Look.accentFor(song) else Color.White) {
+                Phone.play(ctx, "queue", row)
                 go("player")
             }
         }
     }
 }
-
 @Composable
-fun SoundScreen() {
-    val ctx = LocalContext.current
-    val song by Phone.song.collectAsState()
-    ListPage("Volume ${song.volume}") {
-        item {
-            Bar(song.volume.toFloat(), song.volumeMax.toFloat(), song.volumeMax, "volume") {
-                Phone.send(ctx, "volume", it.toInt().toString())
-            }
-        }
-        if (song.duration > 0) {
-            item { ListHeader { Text("${clock(position(song))} / ${clock(song.duration)}") } }
-            item {
-                Bar(position(song).toFloat(), song.duration.toFloat(), 20, "position") {
-                    Phone.send(ctx, "seek", it.toLong().toString())
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Bar(value: Float, max: Float, parts: Int, name: String, onChange: (Float) -> Unit) {
-    InlineSlider(
-        value = value, onValueChange = onChange, steps = parts - 1, valueRange = 0f..max, segmented = false,
-        decreaseIcon = { Icon(InlineSliderDefaults.Decrease, "Lower $name") },
-        increaseIcon = { Icon(InlineSliderDefaults.Increase, "Raise $name") },
-        colors = InlineSliderDefaults.colors(selectedBarColor = Accent),
-    )
-}
-
-@Composable
-fun SettingsScreen() {
-    val ctx = LocalContext.current
-    var chosen by remember { mutableStateOf(Settings.onStart(ctx)) }
-    ListPage("When music starts") {
-        OnStart.entries.forEach { option ->
-            item {
-                ToggleChip(
-                    checked = chosen == option,
-                    onCheckedChange = { chosen = option; Settings.setOnStart(ctx, option) },
-                    label = {
-                        Text(
-                            when (option) {
-                                OnStart.NOTHING -> "Do nothing"
-                                OnStart.ICON -> "Icon on watch face"
-                                OnStart.OPEN_IF_AWAKE -> "Open if screen is on"
-                                OnStart.OPEN -> "Always open"
-                            },
-                        )
-                    },
-                    toggleControl = { WearIcon(ToggleChipDefaults.radioIcon(chosen == option), null) },
-                    modifier = Modifier.fillMaxWidth(),
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ListPage(title: String, content: ScalingLazyListScope.() -> Unit) {
+fun ListPage(title: String, content: ScalingLazyListScope.() -> Unit) {
     val state = rememberScalingLazyListState()
-    Scaffold(Modifier.background(Color.Black), positionIndicator = { PositionIndicator(state) }) {
+    Scaffold(Modifier.background(Look.background(Phone.song.value)), positionIndicator = { PositionIndicator(state) }) {
         ScalingLazyColumn(Modifier.fillMaxSize(), state) {
             item { ListHeader { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) } }
             content()
@@ -155,7 +93,7 @@ private fun ScalingLazyListScope.rows(
     rows: Rows?, empty: String, retry: () -> Unit, entry: @Composable (Row) -> Unit,
 ) {
     when {
-        rows == null -> item { CircularProgressIndicator(Modifier.padding(16.dp), indicatorColor = Accent) }
+        rows == null -> item { CircularProgressIndicator(Modifier.padding(16.dp), indicatorColor = Look.accentFor(Phone.song.value)) }
         rows.error != null -> {
             item {
                 Note(
@@ -181,14 +119,14 @@ private fun ScalingLazyListScope.rows(
 private fun Note(text: String) = Text(text, Modifier.padding(horizontal = 20.dp), color = Dim, textAlign = TextAlign.Center)
 
 @Composable
-private fun Entry(title: String, subtitle: String, icon: Int? = null, color: Color = Color.White, onClick: () -> Unit) {
+fun Entry(title: String, subtitle: String, icon: Int? = null, color: Color = Color.White, onClick: () -> Unit) {
     Chip(
         onClick = onClick,
         label = { Text(title, color = color, maxLines = if (subtitle.isEmpty()) 2 else 1, overflow = TextOverflow.Ellipsis) },
         secondaryLabel = if (subtitle.isEmpty()) null else {
             { Text(subtitle, color = Dim, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         },
-        icon = icon?.let { { Icon(painterResource(it), null, Modifier.size(22.dp), tint = Accent) } },
+        icon = icon?.let { { Icon(painterResource(it), null, Modifier.size(22.dp), tint = Look.accentFor(Phone.song.value)) } },
         colors = ChipDefaults.chipColors(backgroundColor = Surface),
         modifier = Modifier.fillMaxWidth(),
     )

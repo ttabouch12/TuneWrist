@@ -74,7 +74,7 @@ class SetupActivity : Activity() {
         access.visibility = if (hasAccess) View.GONE else View.VISIBLE
         battery.visibility = if (unrestricted) View.GONE else View.VISIBLE
         val lines = mutableListOf(
-            mark(hasAccess, "Music player access"),
+            mark(hasAccess, "Music player access (optional: watch face, tile and auto-open while the watch app is closed)"),
             mark(unrestricted, "Background use"),
         )
         status.text = (lines + "Checking\u2026").joinToString("\n\n")

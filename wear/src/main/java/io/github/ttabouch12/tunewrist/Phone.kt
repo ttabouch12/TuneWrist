@@ -1,29 +1,33 @@
 package io.github.ttabouch12.tunewrist
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.SystemClock
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import com.google.android.gms.wearable.Asset
 import com.google.android.gms.wearable.DataMap
-import com.google.android.gms.wearable.DataMapItem
+import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
-import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.GZIPInputStream
 
-/** A button YouTube Music offers for the current song: like, dislike, shuffle, repeat... */
-class Extra(val id: String, val name: String, val icon: ImageBitmap?)
+/** A button YouTube Music offers for the current song. [icon] is a key for [Phone.icon]. */
+data class Extra(val id: String, val name: String, val icon: Int)
 
 data class Song(
     val active: Boolean = false,
@@ -37,8 +41,11 @@ data class Song(
     val volume: Int = 0,
     val volumeMax: Int = 15,
     val extras: List<Extra> = emptyList(),
-    val art: ImageBitmap? = null,
+    val cover: Bitmap? = null,
+    val coverColour: Int = Look.colours[0].second,
 ) {
+    val coverImage: ImageBitmap? by lazy { cover?.asImageBitmap() }
+
     fun positionNow(): Long {
         val p = if (playing) position + SystemClock.elapsedRealtime() - at else position
         return if (duration > 0) p.coerceIn(0, duration) else p.coerceAtLeast(0)
@@ -53,103 +60,203 @@ data class Row(
 /** [error] is null, "missing", "refused", "timeout" or "offline". */
 data class Rows(val rows: List<Row> = emptyList(), val cut: Boolean = false, val error: String? = null)
 
-/** Everything the watch knows about the phone and everything it can ask. */
+/**
+ * Everything the watch knows about the phone and everything it can ask.
+ * What the phone sent last is kept in files, so the app, the tile and the watch face start with it at once.
+ */
 object Phone {
     val song = MutableStateFlow(Song())
     val offline = MutableStateFlow(false)
     var visible = false
+        private set
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-    private val folders = HashMap<String, Rows>()
-    private var artAsset: Asset? = null
+    private val icons = ConcurrentHashMap<Int, ImageBitmap>()
+    private val lists = ConcurrentHashMap<String, Rows>()
+    private var node: String? = null
+    private var restored = false
+    private var newest = 0L
 
-    /** Reads the last state the phone sent; it is stored on the watch, so this is instant. */
-    suspend fun load(c: Context) {
-        val items = Wearable.getDataClient(c).dataItems.await()
-        val map = items.firstOrNull { it.uri.path == "/state" }?.let { DataMapItem.fromDataItem(it.freeze()).dataMap }
-        items.release()
-        if (map != null) show(c, map)
-        offline.value = node(c) == null
+    fun icon(id: Int): ImageBitmap? = icons[id]
+
+    // ---- what the phone sends
+
+    @Synchronized
+    fun restore(c: Context) {
+        if (restored) return
+        restored = true
+        read(c, "art")?.let(::takeCover)
+        read(c, "icons")?.let { takeIcons(DataMap.fromByteArray(it)) }
+        read(c, "state")?.let { takeState(DataMap.fromByteArray(it), 0) }
     }
 
-    suspend fun show(c: Context, m: DataMap) {
-        val asset = m.getAsset("art")
-        val sameArt = asset == artAsset
-        val new = Song(
-            active = m.getBoolean("active"),
-            playing = m.getBoolean("playing"),
-            title = m.getString("title", ""),
-            artist = m.getString("artist", ""),
-            duration = m.getLong("duration"),
-            position = m.getLong("pos"),
-            at = SystemClock.elapsedRealtime() - (System.currentTimeMillis() - m.getLong("at")).coerceAtLeast(0),
-            volume = m.getInt("volume"),
-            volumeMax = m.getInt("volumeMax", 15).coerceAtLeast(1),
-            extras = m.getDataMapArrayList("actions").orEmpty().map { a ->
-                val png = a.getByteArray("icon")
-                Extra(
-                    a.getString("id", ""), a.getString("name", ""),
-                    png?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() },
-                )
-            },
-            art = if (sameArt) song.value.art else null,
-        )
+    /** A stored item: "state", "art" or "icons". Called on a background thread. */
+    fun received(c: Context, name: String, map: DataMap, sent: Long) {
+        restore(c)
+        when (name) {
+            "state" -> { takeState(map, sent); save(c, name, map.toByteArray()) }
+            "icons" -> { takeIcons(map); save(c, name, map.toByteArray()) }
+            "art" -> map.getByteArray("jpeg")?.let { takeCover(it); save(c, name, it) }
+        }
+    }
+
+    private val live = MessageClient.OnMessageReceivedListener { event ->
+        if (event.path == "/now") {
+            node = event.sourceNodeId
+            DataMap.fromByteArray(event.data).let { takeState(it, it.getLong("sent")) }
+        }
+    }
+
+    private fun takeState(m: DataMap, sent: Long) {
+        if (sent < newest) return // a stored item that was overtaken by a live message
+        newest = sent
         offline.value = false
-        song.value = new
-        if (sameArt) return
-        artAsset = asset
-        val art = asset?.let {
-            withContext(Dispatchers.IO) {
-                runCatching {
-                    Wearable.getDataClient(c).getFdForAsset(it).await().inputStream.use(BitmapFactory::decodeStream)
-                }.getOrNull()
+        val title = m.getString("title", "")
+        val isLive = m.containsKey("pos")
+        song.update { old ->
+            val same = title == old.title
+            old.copy(
+                active = m.getBoolean("active"),
+                playing = m.getBoolean("playing"),
+                title = title,
+                artist = m.getString("artist", ""),
+                duration = m.getLong("duration"),
+                position = if (isLive) m.getLong("pos") else if (same) old.positionNow() else 0,
+                at = SystemClock.elapsedRealtime(),
+                volume = if (isLive && SystemClock.elapsedRealtime() - volumeTouched > 900) m.getInt("volume") else old.volume,
+                volumeMax = if (isLive) m.getInt("volumeMax", 15).coerceAtLeast(1) else old.volumeMax,
+                extras = m.getDataMapArrayList("actions").orEmpty().map {
+                    Extra(it.getString("id", ""), it.getString("name", ""), it.getInt("icon"))
+                },
+            )
+        }
+    }
+
+    private fun takeCover(jpeg: ByteArray) {
+        val b = BitmapFactory.decodeByteArray(jpeg, 0, jpeg.size) ?: return
+        val colour = Look.colourOf(b)
+        song.update { it.copy(cover = b, coverColour = colour) }
+    }
+
+    private fun takeIcons(m: DataMap) = m.keySet().forEach { key ->
+        val png = m.getByteArray(key) ?: return@forEach
+        BitmapFactory.decodeByteArray(png, 0, png.size)?.let { icons[key.toInt()] = it.asImageBitmap() }
+    }
+
+    // ---- what the watch asks
+
+    /** The app is on screen: ask for live updates and warm up the lists. */
+    fun open(c: Context) {
+        visible = true
+        val app = c.applicationContext
+        Wearable.getMessageClient(app).addListener(live)
+        send(app, "hello")
+        scope.launch {
+            delay(1500)
+            // Read the main folders ahead, so they are there when tapped.
+            if (visible && age(app, "") > HOURS_6) browse(app, "").rows.filter { it.folder }.take(4).forEach {
+                if (visible) browse(app, it.id)
             }
         }
-        // A newer song may have arrived while this picture was loading.
-        if (artAsset == asset) song.update { it.copy(art = art?.asImageBitmap()) }
     }
 
-    /** Names: play, pause, next, prev, seek (ms), volume (level), action (Extra.id), item (Row.id), queue (Row.id), open. */
-    fun send(c: Context, name: String, arg: String = "") {
-        // Show the result now; the phone's answer corrects it if needed.
+    fun close(c: Context) {
+        visible = false
+        Wearable.getMessageClient(c.applicationContext).removeListener(live)
+        send(c, "bye")
+    }
+
+    /**
+     * Names: play, pause, next, prev, seek (ms), action (Extra.id), item (Row.id), queue (Row.id), open, hello, bye.
+     * The result shows at once; the phone's answer corrects it if needed.
+     */
+    fun send(c: Context, name: String, arg: String = ""): Job {
         when (name) {
             "play", "pause" -> song.update {
                 it.copy(playing = name == "play", position = it.positionNow(), at = SystemClock.elapsedRealtime())
             }
             "seek" -> song.update { it.copy(position = arg.toLong(), at = SystemClock.elapsedRealtime()) }
-            "volume" -> song.update { it.copy(volume = arg.toInt()) }
         }
         val app = c.applicationContext
-        scope.launch {
-            val node = node(app)
-            offline.value = node == null || runCatching {
-                Wearable.getMessageClient(app).sendMessage(node, "/cmd/$name", arg.toByteArray()).await()
-            }.isFailure
+        return scope.launch { deliver(app, name, arg) }
+    }
+
+    /** Plays a list row and shows its title without waiting. */
+    fun play(c: Context, command: String, row: Row) {
+        song.update {
+            it.copy(active = true, playing = true, title = row.title, artist = row.subtitle,
+                position = 0, duration = 0, at = SystemClock.elapsedRealtime())
+        }
+        send(c, command, row.id)
+    }
+
+    private var volumeTouched = 0L
+    private var volumeJob: Job? = null
+
+    /** Fast taps send only the latest level, one message at a time. */
+    fun volume(c: Context, step: Int) {
+        volumeTouched = SystemClock.elapsedRealtime()
+        song.update { it.copy(volume = (it.volume + step).coerceIn(0, it.volumeMax)) }
+        if (volumeJob?.isActive == true) return
+        val app = c.applicationContext
+        volumeJob = scope.launch {
+            var sent = -1
+            while (sent != song.value.volume) {
+                sent = song.value.volume
+                deliver(app, "volume", sent.toString())
+            }
         }
     }
 
-    /** What [browse] returned last time, to show while the fresh list loads. */
-    fun remembered(folder: String): Rows? = folders[folder]
-
-    /** Children of a library folder; "" is the top level. */
-    suspend fun browse(c: Context, folder: String): Rows =
-        list(c, "/list/browse", folder).also { if (it.error == null) folders[folder] = it }
-
-    /** For tests: remembers a raw phone answer. */
-    internal fun replay(folder: String, zipped: ByteArray) { folders[folder] = parse(zipped) }
-
-    suspend fun queue(c: Context): Rows = list(c, "/list/queue", "")
-
-    private suspend fun list(c: Context, path: String, arg: String): Rows = try {
-        val node = node(c)
-        if (node == null) Rows(error = "offline") else withTimeout(20_000) {
-            parse(Wearable.getMessageClient(c).sendRequest(node, path, arg.toByteArray()).await())
+    private suspend fun deliver(c: Context, name: String, arg: String) {
+        // Looking the phone up takes time, so the last known one is tried first.
+        repeat(2) { attempt ->
+            val to = node.takeIf { attempt == 0 } ?: find(c)
+            if (to != null && runCatching {
+                    Wearable.getMessageClient(c).sendMessage(to, "/cmd/$name", arg.toByteArray()).await()
+                }.isSuccess
+            ) {
+                offline.value = false
+                return
+            }
         }
-    } catch (e: kotlinx.coroutines.TimeoutCancellationException) {
+        offline.value = true
+    }
+
+    private suspend fun find(c: Context): String? =
+        runCatching { Wearable.getNodeClient(c).connectedNodes.await() }.getOrNull()
+            ?.let { nodes -> nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull() }?.id.also { node = it }
+
+    // ---- lists
+
+    /** What [browse] returned last time, to show while the fresh list loads. */
+    fun remembered(c: Context, folder: String): Rows? = lists[folder] ?: runCatching {
+        parse(listFile(c, folder).readBytes()).also { lists[folder] = it }
+    }.getOrNull()
+
+    /** Children of a library folder; "" is the top level. Asks the phone only when the copy here is over 2 minutes old. */
+    suspend fun browse(c: Context, folder: String, force: Boolean = false): Rows {
+        if (!force && age(c, folder) < MINUTES_2) remembered(c, folder)?.let { return it }
+        return list(c, "/list/browse", folder) { bytes, rows ->
+            lists[folder] = rows
+            listFile(c, folder).apply { parentFile!!.mkdirs() }.writeBytes(bytes)
+        }
+    }
+
+    suspend fun queue(c: Context): Rows = list(c, "/list/queue", "") { _, _ -> }
+
+    private suspend fun list(c: Context, path: String, arg: String, good: (ByteArray, Rows) -> Unit): Rows = try {
+        val to = node ?: find(c)
+        if (to == null) Rows(error = "offline") else withTimeout(20_000) {
+            val bytes = Wearable.getMessageClient(c).sendRequest(to, path, arg.toByteArray()).await()
+            parse(bytes).also { if (it.error == null) good(bytes, it) }
+        }
+    } catch (e: TimeoutCancellationException) {
         Rows(error = "timeout")
     } catch (e: CancellationException) {
         throw e
     } catch (e: Exception) {
+        node = null
         Rows(error = "offline")
     }
 
@@ -167,7 +274,18 @@ object Phone {
         )
     }
 
-    private suspend fun node(c: Context): String? =
-        runCatching { Wearable.getNodeClient(c).connectedNodes.await() }.getOrNull()
-            ?.let { nodes -> nodes.firstOrNull { it.isNearby } ?: nodes.firstOrNull() }?.id
+    // ---- files
+
+    private const val MINUTES_2 = 120_000L
+    private const val HOURS_6 = 21_600_000L
+
+    private fun listFile(c: Context, folder: String) =
+        File(c.filesDir, "lists/" + java.util.UUID.nameUUIDFromBytes(folder.toByteArray()))
+    private fun age(c: Context, folder: String) = System.currentTimeMillis() - listFile(c, folder).lastModified()
+    private fun read(c: Context, name: String) = runCatching { File(c.filesDir, "$name.bin").readBytes() }.getOrNull()
+    private fun save(c: Context, name: String, bytes: ByteArray) {
+        val part = File(c.filesDir, "$name.part")
+        part.writeBytes(bytes)
+        part.renameTo(File(c.filesDir, "$name.bin"))
+    }
 }

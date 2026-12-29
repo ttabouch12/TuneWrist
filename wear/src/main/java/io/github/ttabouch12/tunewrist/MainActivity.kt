@@ -6,16 +6,12 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.runtime.LaunchedEffect
-import androidx.lifecycle.lifecycleScope
 import androidx.navigation.NavHostController
 import androidx.wear.compose.material.MaterialTheme
 import androidx.wear.compose.navigation.SwipeDismissableNavHost
 import androidx.wear.compose.navigation.composable
 import androidx.wear.compose.navigation.rememberSwipeDismissableNavController
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.withTimeoutOrNull
 
 class MainActivity : ComponentActivity() {
     /** Counts requests to show the player that arrive while the app is already open. */
@@ -23,8 +19,8 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // The state is stored on the watch, so this takes milliseconds and avoids flashing the wrong screen.
-        runBlocking { withTimeoutOrNull(400) { runCatching { Phone.load(applicationContext) } } }
+        Look.load(this)
+        Phone.restore(this)
         val start = if (Phone.song.value.playing || intent.data != null) "player" else "library"
         setContent {
             MaterialTheme {
@@ -41,8 +37,13 @@ class MainActivity : ComponentActivity() {
                         )
                     }
                     composable("queue") { QueueScreen(nav::go) }
-                    composable("sound") { SoundScreen() }
-                    composable("settings") { SettingsScreen() }
+                    composable("seek") { SeekScreen() }
+                    composable("settings") { SettingsScreen(nav::go) }
+                    composable("buttons") { ButtonsScreen() }
+                    composable("colour") { ColourScreen(seekBar = false) }
+                    composable("seekcolour") { ColourScreen(seekBar = true) }
+                    composable("backdrop") { BackdropScreen() }
+                    composable("start") { StartScreen() }
                 }
             }
         }
@@ -55,12 +56,11 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        Phone.visible = true
-        lifecycleScope.launch { runCatching { Phone.load(applicationContext) } }
+        Phone.open(this)
     }
 
     override fun onStop() {
-        Phone.visible = false
+        Phone.close(this)
         super.onStop()
     }
 }

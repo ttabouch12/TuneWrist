@@ -1,0 +1,2 @@
+HSPLio/github/ttabouch12/tunewrist/**;->**(**)**
+Lio/github/ttabouch12/tunewrist/**;

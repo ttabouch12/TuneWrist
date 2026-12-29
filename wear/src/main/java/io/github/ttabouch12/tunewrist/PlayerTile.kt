@@ -16,7 +16,9 @@ import androidx.wear.tiles.TileService
 import com.google.common.util.concurrent.ListenableFuture
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** Song title with previous, play/pause and next. */
 class PlayerTile : TileService() {
@@ -34,7 +36,13 @@ class PlayerTile : TileService() {
         CallbackToFutureAdapter.getFuture { done ->
             scope.launch {
                 val tapped = request.currentState.lastClickableId
-                if (tapped in icons) Phone.send(this@PlayerTile, tapped) else runCatching { Phone.load(this@PlayerTile) }
+                Phone.restore(this@PlayerTile)
+                if (tapped in icons) {
+                    val before = Phone.song.value.title
+                    Phone.send(this@PlayerTile, tapped)
+                    // The system redraws tiles only every 20 seconds or so, so answer this tap with the new song.
+                    if (tapped == "next" || tapped == "prev") withTimeoutOrNull(1800) { Phone.song.first { it.title != before } }
+                }
                 done.set(Tile.Builder().setResourcesVersion("1").setTileTimeline(Timeline.fromLayoutElement(layout())).build())
             }
             "tile"

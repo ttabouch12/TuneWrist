@@ -21,9 +21,16 @@
         <activity
             android:name=".SetupActivity"
             android:exported="true">
+            <!-- No launcher icon: opened from the watch, or from App info > Additional settings. -->
             <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
+                <action android:name="android.intent.action.APPLICATION_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="tunewrist" android:host="setup" />
             </intent-filter>
         </activity>
 

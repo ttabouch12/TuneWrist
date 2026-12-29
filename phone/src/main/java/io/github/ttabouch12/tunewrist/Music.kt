@@ -22,6 +22,7 @@ import java.util.zip.GZIPOutputStream
 object Music {
     private const val STOCK = "com.google.android.apps.youtube.music"
     private const val IDLE_MS = 60_000L
+    private const val OPEN_MS = 600_000L
     private const val MAX_REPLY = 90_000
     private val STARTED = setOf(PlaybackStateCompat.STATE_PLAYING, PlaybackStateCompat.STATE_BUFFERING)
 
@@ -31,10 +32,14 @@ object Music {
     private val dropConnection = Runnable {
         browser?.disconnect()
         browser = null
+        Mirror.watch?.let { Mirror.watching(appContext, null) }
+        if (borrowed) Mirror.follow(appContext, null)
+        borrowed = false
     }
+    private lateinit var appContext: Context
 
-    /** The running player, kept up to date by [PlaybackWatcher]. */
-    var session: MediaControllerCompat? = null
+    /** Set while the player is known only through [browser], so it must go when the connection goes. */
+    var borrowed = false
 
     /** The patched YouTube Music if there is one, otherwise the original. */
     fun service(c: Context): ComponentName? =
@@ -44,10 +49,10 @@ object Music {
             .minByOrNull { it.packageName == STOCK }
             ?.let { ComponentName(it.packageName, it.name) }
 
-    /** Null when YouTube Music is missing or refuses us. The link closes after a minute without use. */
+    /** Null when YouTube Music is missing or refuses us. The link closes when it has not been used for a while. */
     suspend fun browser(c: Context): MediaBrowserCompat? {
-        main.removeCallbacks(dropConnection)
-        main.postDelayed(dropConnection, IDLE_MS)
+        appContext = c.applicationContext
+        keepAlive()
         browser?.takeIf { it.isConnected }?.let { return it }
         connecting?.let { return if (it.await()) browser else null }
         val service = service(c) ?: return null
@@ -71,9 +76,31 @@ object Music {
         return browser
     }
 
+    private fun keepAlive() {
+        main.removeCallbacks(dropConnection)
+        main.postDelayed(dropConnection, if (Mirror.watch != null) OPEN_MS else IDLE_MS)
+    }
+
+    /** The watch app is on screen: get YouTube Music ready and send live updates. */
+    suspend fun open(c: Context, node: String) {
+        Mirror.watching(c, node)
+        browser(c)
+        player(c)
+    }
+
+    fun close(c: Context) {
+        Mirror.watching(c, null)
+        keepAlive()
+    }
+
     /** The running player, or YouTube Music started in the background. */
-    suspend fun player(c: Context): MediaControllerCompat? =
-        session ?: browser(c)?.let { MediaControllerCompat(c.applicationContext, it.sessionToken) }
+    suspend fun player(c: Context): MediaControllerCompat? {
+        Mirror.session?.let { return it }
+        val b = browser(c) ?: return null
+        borrowed = true
+        Mirror.follow(c, MediaControllerCompat(c.applicationContext, b.sessionToken))
+        return Mirror.session
+    }
 
     /** Null means YouTube Music gave no answer. */
     suspend fun children(c: Context, parent: String): List<MediaBrowserCompat.MediaItem>? {
@@ -95,8 +122,8 @@ object Music {
     /** Lists for the watch: "/list/browse" (payload = folder id, empty for the top) and "/list/queue". */
     suspend fun list(c: Context, path: String, arg: String): ByteArray {
         if (path == "/list/queue") {
-            val queue = session?.queue.orEmpty()
-            val active = session?.playbackState?.activeQueueItemId ?: -1
+            val queue = player(c)?.queue.orEmpty()
+            val active = Mirror.session?.playbackState?.activeQueueItemId ?: -1
             // Start just before the current song: long queues do not fit in one message.
             val from = (queue.indexOfFirst { it.queueId == active } - 3).coerceAtLeast(0)
             return pack(queue.drop(from).map {
@@ -135,7 +162,7 @@ object Music {
         player(c)?.transportControls?.play()
         repeat(6) {
             delay(250)
-            if (session?.playbackState?.state in STARTED) return
+            if (Mirror.session?.playbackState?.state in STARTED) return
         }
         val target = service(c)?.packageName ?: return
         val button = Intent(Intent.ACTION_MEDIA_BUTTON).setPackage(target)

@@ -23,6 +23,8 @@ class WatchService : WearableListenerService() {
             "volume" -> arg.toIntOrNull()?.let {
                 getSystemService(AudioManager::class.java).setStreamVolume(AudioManager.STREAM_MUSIC, it, 0)
             }
+            "hello" -> scope.launch { Music.open(applicationContext, event.sourceNodeId) }
+            "bye" -> scope.launch { Music.close(applicationContext) }
             // Only the phone may open an app on the watch from the background.
             "open" -> RemoteActivityHelper(applicationContext).startRemoteActivity(
                 Intent(Intent.ACTION_VIEW, Uri.parse("tunewrist://player")).addCategory(Intent.CATEGORY_BROWSABLE),

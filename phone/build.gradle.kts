@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
 }
@@ -10,13 +12,24 @@ android {
         applicationId = "io.github.ttabouch12.tunewrist"
         minSdk = 29
         targetSdk = 36
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+    // Path to a signing.properties outside the repo; without it the release APK stays unsigned.
+    val signing = Properties().apply {
+        providers.gradleProperty("tunewrist.signing").orNull?.let { file(it).inputStream().use(::load) }
+    }
+    val releaseSigning = signing.getProperty("storeFile")?.let {
+        signingConfigs.create("release") {
+            storeFile = file(it)
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
     }
     buildTypes {
         release {
-            // shortcut: signed with this PC's debug key, make a real key before sharing the app
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = releaseSigning
             optimization { enable = true }
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
         }
