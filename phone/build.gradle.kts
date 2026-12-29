@@ -1,0 +1,36 @@
+plugins {
+    id("com.android.application")
+}
+
+android {
+    namespace = "io.github.ttabouch12.tunewrist"
+    compileSdk { version = release(37) }
+    defaultConfig {
+        // The Wear Data Layer only connects apps with the same id and the same signing key.
+        applicationId = "io.github.ttabouch12.tunewrist"
+        minSdk = 29
+        targetSdk = 36
+        versionCode = 1
+        versionName = "0.1.0"
+    }
+    buildTypes {
+        release {
+            // shortcut: signed with this PC's debug key, make a real key before sharing the app
+            signingConfig = signingConfigs.getByName("debug")
+            optimization { enable = true }
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.media:media:1.8.0")
+    implementation("androidx.wear:wear-remote-interactions:1.2.0")
+    implementation("com.google.android.gms:play-services-wearable:20.0.1")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.11.0")
+}
