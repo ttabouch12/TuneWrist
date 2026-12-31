@@ -128,3 +128,9 @@ To test without a watch, debug builds have receivers that only adb can reach: `D
 - [Shizuku](https://github.com/RikkaApps/Shizuku) for the idea of pairing through a notification
 
 TuneWrist is not made, approved or supported by Google, YouTube, Mobvoi or Morphe. YouTube Music and Wear OS are trademarks of Google LLC.
+
+## ☕ Support
+
+TuneWrist is free and always will be. If you like it, you can buy me a coffee. It's completely optional: stars, bug reports and pull requests help just as much. Donations are for my work on TuneWrist, not for YouTube Music or Morphe.
+
+<a href="https://ko-fi.com/ttabouch12"><img src="https://ko-fi.com/img/githubbutton_sm.svg" alt="Support me on Ko-fi" height="36"></a>
